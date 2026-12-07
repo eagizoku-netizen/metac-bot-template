@@ -707,9 +707,13 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # Configure the bot. Models are pinned to the FREE OpenRouter model
+    # proven locally (2026-12-04 dry run + 2026-12-05 test-area publish,
+    # $0 cost). forecasting-tools defaults are PAID models (claude-opus-5.5
+    # etc. when OPENROUTER_API_KEY is set), so running main.py without this
+    # pin would charge. Do not change the model without a new local proof.
+    # researcher stays "no_research" (same as the proven local run): the
+    # AskNews path is unverified and no AskNews secrets are configured.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
         predictions_per_research_report=5,
@@ -718,17 +722,17 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms={
+            "default": GeneralLlm(
+                model="openrouter/nvidia/nemotron-3.5-lightning:free",
+                temperature=0.3,
+                timeout=120,
+                allowed_tries=2,
+            ),
+            "summarizer": "openrouter/nvidia/nemotron-3.5-lightning:free",
+            "researcher": "no_research",
+            "parser": "openrouter/nvidia/nemotron-3.5-lightning:free",
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
