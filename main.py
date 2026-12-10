@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -776,11 +777,40 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
+        # Split execution (V1, 2026-12-10): the OpenRouter free tier allows
+        # 50 requests/day and one question costs ~7-25 requests, so a full
+        # 10-question run exhausts the quota (429 on 2026-12-08). Cap the run
+        # with MAX_TEST_QUESTIONS (first N open questions). Unset = all.
+        # Dedupe by post id: post 43325 appears twice in the listing.
+        max_test_questions = os.getenv("MAX_TEST_QUESTIONS")
+        if max_test_questions:
+            open_questions = client.get_all_open_questions_from_tournament(
+                "bot-testing-area"
             )
-        )
+            seen_posts: set[int] = set()
+            unique_questions: list[MetaculusQuestion] = []
+            for question in open_questions:
+                if question.id_of_post in seen_posts:
+                    continue
+                seen_posts.add(question.id_of_post)
+                unique_questions.append(question)
+            capped_questions = unique_questions[: int(max_test_questions)]
+            logger.info(
+                f"MAX_TEST_QUESTIONS={max_test_questions}: forecasting on "
+                f"{len(capped_questions)} of {len(unique_questions)} open "
+                f"test questions"
+            )
+            forecast_reports = asyncio.run(
+                template_bot.forecast_questions(
+                    capped_questions, return_exceptions=True
+                )
+            )
+        else:
+            forecast_reports = asyncio.run(
+                template_bot.forecast_on_tournament(
+                    "bot-testing-area", return_exceptions=True
+                )
+            )
 
     template_bot.log_report_summary(forecast_reports)
     print_run_summary_banner(
