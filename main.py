@@ -780,9 +780,12 @@ if __name__ == "__main__":
         # Split execution (V1, 2026-12-10): the OpenRouter free tier allows
         # 50 requests/day and one question costs ~7-25 requests, so a full
         # 10-question run exhausts the quota (429 on 2026-12-08). Cap the run
-        # with MAX_TEST_QUESTIONS (first N open questions). Unset = all.
+        # with MAX_TEST_QUESTIONS (first N open questions). Unset defaults
+        # to 2 (2026-12-11: the workflow file cannot be edited via the
+        # GitHub App integration, 403, so the cap lives here; set the env
+        # var to a large number for a full run).
         # Dedupe by post id: post 43325 appears twice in the listing.
-        max_test_questions = os.getenv("MAX_TEST_QUESTIONS")
+        max_test_questions = os.getenv("MAX_TEST_QUESTIONS", "2")
         if max_test_questions:
             open_questions = client.get_all_open_questions_from_tournament(
                 "bot-testing-area"
