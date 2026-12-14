@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -126,7 +127,36 @@ class FallTemplateBot2026(ForecastBot):
         1  # Set this to whatever works for your search-provider/ai-model rate limits
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
-    _structure_output_validation_samples = 2
+    # 2026-12-13: parser validation samples 2->1 and binary regex fast
+    # path below cut LLM calls per binary question from ~9-10 to 3
+    # (3 predictions, no parser/summarizer calls), inside the shared
+    # OpenRouter free quota (50/day). Duet review 2026-12-12 (P0).
+    _structure_output_validation_samples = 1
+
+    # Duet review 2026-12-12: 3 fabricated citations/dates in posted
+    # comments while researcher=no_research. Forbid inventing sources.
+    _NO_FABRICATION = (
+        "Grounding rules: the research section above may be empty. "
+        "Never invent articles, sources, statistics, current values, "
+        "or dates, and never cite anything not shown above. If you do "
+        "not know a current value, say so explicitly and widen your "
+        "uncertainty instead of guessing a precise figure. Keep the "
+        "rationale under 800 words."
+    )
+
+    @staticmethod
+    def _extract_binary_probability(reasoning: str) -> float | None:
+        """Last 'Probability: ZZ%' in the reasoning, as a decimal."""
+        matches = re.findall(
+            r"Probability:\s*(\d+(?:\.\d+)?)\s*%", reasoning, re.IGNORECASE
+        )
+        if not matches:
+            return None
+        value = float(matches[-1]) / 100.0
+        if not 0.0 <= value <= 1.0:
+            return None
+        return max(0.01, min(0.99, value))
+
 
     ##################################### RESEARCH #####################################
 
@@ -228,6 +258,8 @@ class FallTemplateBot2026(ForecastBot):
             You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
             {self._get_conditional_disclaimer_if_necessary(question)}
 
+            {self._NO_FABRICATION}
+
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
             """
         )
@@ -241,6 +273,13 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
+        fast = self._extract_binary_probability(reasoning)
+        if fast is not None:
+            logger.info(
+                f"Forecasted URL {question.page_url} with prediction: "
+                f"{fast} (regex fast path, no parser call)."
+            )
+            return ReasonedPrediction(prediction_value=fast, reasoning=reasoning)
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
@@ -296,6 +335,8 @@ class FallTemplateBot2026(ForecastBot):
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You write your rationale remembering that (1) good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time, and (2) good forecasters leave some moderate probability on most options to account for unexpected outcomes.
+
+            {self._NO_FABRICATION}
 
             The last thing you write is your final probabilities for the N options in this order {question.options} as:
             Option_A: Probability_A
@@ -385,6 +426,8 @@ class FallTemplateBot2026(ForecastBot):
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You remind yourself that good forecasters are humble and set wide 90/10 confidence intervals to account for unknown unknowns.
+
+            {self._NO_FABRICATION}
 
             The last thing you write is your final answer as:
             "
@@ -480,6 +523,8 @@ class FallTemplateBot2026(ForecastBot):
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You remind yourself that good forecasters are humble and set wide 90/10 confidence intervals to account for unknown unknowns.
+
+            {self._NO_FABRICATION}
 
             The last thing you write is your final answer as:
             "
@@ -717,7 +762,11 @@ if __name__ == "__main__":
     # AskNews path is unverified and no AskNews secrets are configured.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        # 2026-12-14: 5->3 predictions/question. 8 questions/day x 5
+        # exceeded the shared OpenRouter free quota (50/day) and
+        # windows were missed 2026-12-11..14; median of 3 keeps
+        # outlier robustness at 24 calls/day + overhead.
+        predictions_per_research_report=3,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
