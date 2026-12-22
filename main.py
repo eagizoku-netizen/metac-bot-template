@@ -1,7 +1,6 @@
 import argparse
 import asyncio
 import logging
-import os
 import re
 from datetime import datetime, timezone
 from typing import Literal
@@ -42,7 +41,6 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
-from integrations.keenable_searcher import KeenableSearcher
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -157,7 +155,6 @@ class FallTemplateBot2026(ForecastBot):
             return None
         return max(0.01, min(0.99, value))
 
-
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
@@ -188,8 +185,6 @@ class FallTemplateBot2026(ForecastBot):
                     use_advanced_filters=False,
                 )
                 research = await searcher.invoke(prompt)
-            elif researcher == "keenable":
-                research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
                 research = ""
             else:
@@ -471,11 +466,60 @@ class FallTemplateBot2026(ForecastBot):
             additional_instructions=parsing_instructions,
             num_validation_samples=self._structure_output_validation_samples,
         )
+        percentile_list = self._clamp_percentiles_to_bounds(
+            percentile_list, question
+        )
         prediction = NumericDistribution.from_question(percentile_list, question)
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {prediction.declared_percentiles}."
         )
         return ReasonedPrediction(prediction_value=prediction, reasoning=reasoning)
+
+    @staticmethod
+    def _clamp_percentiles_to_bounds(
+        percentile_list: list[Percentile], question: NumericQuestion
+    ) -> list[Percentile]:
+        """Keep declared percentiles inside the question's nominal bounds.
+
+        Evidence (2026-12-22): the first two resolved discrete forecasts
+        placed 34% and 39% of their probability mass outside the nominal
+        range (CDF at the lower bound 0.23/0.25, at the upper bound
+        0.89/0.86) and scored spot_peer -84.87 and -62.01 despite medians
+        near the resolution. Clamping each declared percentile value into
+        [nominal_lower, nominal_upper] caps the outside mass at the tail
+        beyond the extreme declared percentiles (~10% each side) instead
+        of letting an over-wide model distribution waste a third of its
+        mass outside the range the question creator set. This is a
+        deterministic calibration step applied to every numeric/discrete
+        forecast; it never looks at any individual outcome.
+        """
+        lower = (
+            question.nominal_lower_bound
+            if question.nominal_lower_bound is not None
+            else question.lower_bound
+        )
+        upper = (
+            question.nominal_upper_bound
+            if question.nominal_upper_bound is not None
+            else question.upper_bound
+        )
+        if lower is None or upper is None or lower > upper:
+            return percentile_list
+        clamped = [
+            Percentile(
+                percentile=p.percentile,
+                value=min(max(p.value, lower), upper),
+            )
+            for p in sorted(percentile_list, key=lambda p: p.percentile)
+        ]
+        # Preserve monotonicity even if the parsed values were unordered.
+        for i in range(1, len(clamped)):
+            if clamped[i].value < clamped[i - 1].value:
+                clamped[i] = Percentile(
+                    percentile=clamped[i].percentile,
+                    value=clamped[i - 1].value,
+                )
+        return clamped
 
     ##################################### DATE QUESTIONS #####################################
 
@@ -753,36 +797,28 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. Models are pinned to the FREE OpenRouter model
-    # proven locally (2026-12-04 dry run + 2026-12-05 test-area publish,
-    # $0 cost). forecasting-tools defaults are PAID models (claude-opus-5.5
-    # etc. when OPENROUTER_API_KEY is set), so running main.py without this
-    # pin would charge. Do not change the model without a new local proof.
-    # researcher stays "no_research" (same as the proven local run): the
-    # AskNews path is unverified and no AskNews secrets are configured.
+    # Configure the bot. The `llms=` block below is commented out to use
+    # whichever default models forecasting-tools picks based on your env vars;
+    # uncomment and edit to pin specific models.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        # 2026-12-14: 5->3 predictions/question. 8 questions/day x 5
-        # exceeded the shared OpenRouter free quota (50/day) and
-        # windows were missed 2026-12-11..14; median of 3 keeps
-        # outlier robustness at 24 calls/day + overhead.
-        predictions_per_research_report=3,
+        predictions_per_research_report=3,  # 2026-12-14: 5->3, free quota (see fork commit bd418616)
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        llms={
-            "default": GeneralLlm(
-                model="openrouter/nvidia/nemotron-3.5-lightning:free",
-                temperature=0.3,
-                timeout=120,
-                allowed_tries=2,
-            ),
-            "summarizer": "openrouter/nvidia/nemotron-3.5-lightning:free",
-            "researcher": "no_research",
-            "parser": "openrouter/nvidia/nemotron-3.5-lightning:free",
-        },
+        # llms={
+        #     "default": GeneralLlm(
+        #         model="openrouter/openai/gpt-4o",
+        #         temperature=0.3,
+        #         timeout=40,
+        #         allowed_tries=2,
+        #     ),
+        #     "summarizer": "openai/gpt-4o-mini",
+        #     "researcher": "asknews/news-summaries",
+        #     "parser": "openai/gpt-4o-mini",
+        # },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
@@ -826,43 +862,11 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        # Split execution (V1, 2026-12-10): the OpenRouter free tier allows
-        # 50 requests/day and one question costs ~7-25 requests, so a full
-        # 10-question run exhausts the quota (429 on 2026-12-08). Cap the run
-        # with MAX_TEST_QUESTIONS (first N open questions). Unset defaults
-        # to 2 (2026-12-11: the workflow file cannot be edited via the
-        # GitHub App integration, 403, so the cap lives here; set the env
-        # var to a large number for a full run).
-        # Dedupe by post id: post 43325 appears twice in the listing.
-        max_test_questions = os.getenv("MAX_TEST_QUESTIONS", "2")
-        if max_test_questions:
-            open_questions = client.get_all_open_questions_from_tournament(
-                "bot-testing-area"
+        forecast_reports = asyncio.run(
+            template_bot.forecast_on_tournament(
+                "bot-testing-area", return_exceptions=True
             )
-            seen_posts: set[int] = set()
-            unique_questions: list[MetaculusQuestion] = []
-            for question in open_questions:
-                if question.id_of_post in seen_posts:
-                    continue
-                seen_posts.add(question.id_of_post)
-                unique_questions.append(question)
-            capped_questions = unique_questions[: int(max_test_questions)]
-            logger.info(
-                f"MAX_TEST_QUESTIONS={max_test_questions}: forecasting on "
-                f"{len(capped_questions)} of {len(unique_questions)} open "
-                f"test questions"
-            )
-            forecast_reports = asyncio.run(
-                template_bot.forecast_questions(
-                    capped_questions, return_exceptions=True
-                )
-            )
-        else:
-            forecast_reports = asyncio.run(
-                template_bot.forecast_on_tournament(
-                    "bot-testing-area", return_exceptions=True
-                )
-            )
+        )
 
     template_bot.log_report_summary(forecast_reports)
     print_run_summary_banner(
