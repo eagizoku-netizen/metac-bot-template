@@ -200,6 +200,45 @@ class FallTemplateBot2026(ForecastBot):
             text = text.split("### Research Summary")[0].rstrip() + "\n"
         return text
 
+    # 2026-12-23 Duet batch57 item 1: zero-comment pre-check on the
+    # Actions path too (previously local runner only). The framework
+    # publishes inside _run_individual_question when
+    # publish_reports_to_metaculus is True, before the explanation
+    # can be inspected. So run the framework with publishing off,
+    # then publish each report manually only if its explanation is
+    # non-empty. A forecast with an empty reasoning comment is
+    # never posted. This is a pipeline-internal automatic check on
+    # comment presence only: the prediction value is never read,
+    # edited, or re-run, and no human inspects individual forecasts.
+    async def forecast_questions(
+        self, questions, return_exceptions: bool = False
+    ):
+        if not self.publish_reports_to_metaculus:
+            return await super().forecast_questions(
+                questions, return_exceptions
+            )
+        self.publish_reports_to_metaculus = False
+        try:
+            reports = await super().forecast_questions(
+                questions, return_exceptions
+            )
+        finally:
+            self.publish_reports_to_metaculus = True
+        for report in reports:
+            if isinstance(report, BaseException):
+                continue
+            explanation = getattr(report, "explanation", "") or ""
+            if not explanation.strip():
+                logger.warning(
+                    "Empty reasoning comment; forecast NOT published "
+                    "(zero-comment pre-check, batch57-1)"
+                )
+                continue
+            await report.publish_report_to_metaculus(
+                metaculus_client=self.metaculus_client
+            )
+        return reports
+
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
