@@ -133,13 +133,37 @@ class FallTemplateBot2026(ForecastBot):
 
     # Duet review 2026-12-12: 3 fabricated citations/dates in posted
     # comments while researcher=no_research. Forbid inventing sources.
+    # 2026-12-23 blind rescore (avg 0.22, quality standard v2 trigger):
+    # base rate, falsifier, and update direction were missing in all
+    # 3 sampled comments. Require them explicitly; "unknown" is an
+    # acceptable base rate, an invented one is not.
     _NO_FABRICATION = (
         "Grounding rules: the research section above may be empty. "
         "Never invent articles, sources, statistics, current values, "
         "or dates, and never cite anything not shown above. If you do "
         "not know a current value, say so explicitly and widen your "
-        "uncertainty instead of guessing a precise figure. Keep the "
-        "rationale under 800 words."
+        "uncertainty instead of guessing a precise figure. "
+        "Structure the rationale with short headings and include: "
+        "(1) Base rate: the reference class and its rate with "
+        "numerator/denominator/period if you actually know them, or "
+        "the explicit sentence 'Base rate unknown' plus a "
+        "decomposition into smaller steps; never state a base-rate "
+        "figure you cannot source from the text above. "
+        "(2) Why this case differs from the base rate, and in which "
+        "direction that moves the forecast. "
+        "(3) Falsifier: one concrete event or value WITH an explicit "
+        "deadline date (e.g. 'if X exceeds Y by 2027-01-01') that "
+        "would change your forecast, and roughly how far it would "
+        "move; a falsifier without a deadline does not count. "
+        "(4) The single largest unresolved uncertainty. "
+        "Before finishing, run a consistency check: every number in "
+        "the rationale must agree with the final probability (no "
+        "percentage that contradicts it), and the same term must mean "
+        "the same thing throughout; fix any mismatch instead of "
+        "leaving both versions in. "
+        "Do not use precise-looking numbers (e.g. 34.7%) without "
+        "showing where they came from. Keep the rationale under "
+        "800 words."
     )
 
     @staticmethod
@@ -154,6 +178,27 @@ class FallTemplateBot2026(ForecastBot):
         if not 0.0 <= value <= 1.0:
             return None
         return max(0.01, min(0.99, value))
+
+    # 2026-12-23 Duet batch42 item 2: with researcher=no_research the
+    # summarizer was still invoked on empty research and its placeholder
+    # reply ("The research content was not included...") was posted as
+    # the Research Summary (post 47055). Never summarize empty research,
+    # and omit the Research Summary section when there is no summary.
+    async def summarize_research(self, question, research: str) -> str:
+        if not (research or "").strip():
+            return ""
+        return await super().summarize_research(question, research)
+
+    @classmethod
+    def _format_and_expand_research_summary(
+        cls, report_number, report_type, predicted_research
+    ) -> str:
+        text = super()._format_and_expand_research_summary(
+            report_number, report_type, predicted_research
+        )
+        if not (predicted_research.summary_report or "").strip():
+            text = text.split("### Research Summary")[0].rstrip() + "\n"
+        return text
 
     ##################################### RESEARCH #####################################
 
