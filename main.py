@@ -168,8 +168,11 @@ class FallTemplateBot2026(ForecastBot):
         # items 1,2,12,19 at 0/3 and 16,17,23,24 at 1/3, revision
         # trigger met): require the missing pieces explicitly.
         "Also include, each under its own short heading: "
-        "(5) Opening: the first lines state your conclusion AND "
-        "the 2-3 decisive factors behind it, before any detail. "
+        "(5) Opening block: start with exactly three short lines "
+        "before any heading or detail: 'Conclusion: <figure>. "
+        "Decisive factor: <the single strongest reason>. "
+        "Reversal condition: <what would flip this forecast>'. "
+        "Do not bury this block after background text. "
         "(6) Synthesis: separate the outside view (base rate), "
         "the inside view (this case's evidence), and one line on "
         "how you combined them into the final figure and why that "
