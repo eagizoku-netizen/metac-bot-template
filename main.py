@@ -45,6 +45,60 @@ from forecasting_tools import (
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
+# 2026-12-24 blind rescore v4 (avg 0.794; items 1 and 4 at 0/3):
+# the per-forecaster opening block never reaches the top of the
+# aggregated comment, whose SUMMARY carries only the final figure.
+# Copy the first Conclusion / Decisive factor / Reversal condition
+# block found in the explanation to the very top, mechanically and
+# verbatim. This is a fixed formatting step applied to every
+# question: no prediction value is read or changed, nothing is
+# invented when no block is found, and it is idempotent.
+_OPENING_BLOCK_RE = re.compile(
+    r"(?:\*\*)?Conclusion:(?:\*\*)?[ \t]*(?P<conclusion>.+?)[ \t]*"
+    r"(?:\*\*)?Decisive factor:(?:\*\*)?[ \t]*(?P<decisive>.+?)[ \t]*"
+    r"(?:\*\*)?Reversal condition:(?:\*\*)?[ \t]*(?P<reversal>[^\n]+)",
+    re.DOTALL,
+)
+_OPENING_HEADING = "# Opening"
+
+
+def prepend_opening_block(explanation: str) -> str:
+    """Copy the first opening 3-line block to the comment top.
+
+    Returns the explanation unchanged when it is empty, when the
+    block is already at the top (before any SUMMARY), or when no
+    complete block can be extracted.
+    """
+    text = explanation or ""
+    if not text.strip():
+        return text
+    head = text[:800]
+    labels = ("Conclusion:", "Decisive factor:", "Reversal condition:")
+    positions = [head.find(label) for label in labels]
+    summary_at = head.upper().find("SUMMARY")
+    if all(pos >= 0 for pos in positions) and (
+        summary_at < 0 or max(positions) < summary_at
+    ):
+        return text
+    match = _OPENING_BLOCK_RE.search(text)
+    if match is None:
+        return text
+    parts = []
+    for name in ("conclusion", "decisive", "reversal"):
+        part = " ".join(match.group(name).split()).strip(" *")
+        if not part or len(part) > 600 or "#" in part:
+            return text
+        parts.append(part)
+    if "\n\n" in match.group("conclusion") + match.group("decisive"):
+        return text
+    opening = (
+        f"{_OPENING_HEADING}\n"
+        f"Conclusion: {parts[0]}\n"
+        f"Decisive factor: {parts[1]}\n"
+        f"Reversal condition: {parts[2]}\n\n"
+    )
+    return opening + text.lstrip()
+
 
 class FallTemplateBot2026(ForecastBot):
     """
@@ -201,7 +255,18 @@ class FallTemplateBot2026(ForecastBot):
         "today's date above; if you cannot verify it from the "
         "text above, label it as an assumption instead of "
         "stating it as fact, and never rewrite the resolution "
-        "criteria."
+        "criteria. "
+        # 2026-12-24 blind rescore v4: items 9 and 24 at 1/3 from
+        # invented counting rules and void conditions that are not
+        # in the resolution criteria.
+        "(12) No invented resolution rules: never state a "
+        "counting method, void condition, exception, or "
+        "definition that is not written in the question text or "
+        "its resolution criteria as if it were the rule. If how "
+        "an edge case would be counted is not stated above, say "
+        "it is not stated and label any working assumption "
+        "explicitly as an assumption ('Assumption: ...'), "
+        "instead of presenting it as settled."
     )
 
     @staticmethod
@@ -272,6 +337,9 @@ class FallTemplateBot2026(ForecastBot):
                     "(zero-comment pre-check, batch57-1)"
                 )
                 continue
+            # 2026-12-24 blind rescore v4 item 1: fixed formatting
+            # step, same for every question (see prepend_opening_block).
+            report.explanation = prepend_opening_block(explanation)
             await report.publish_report_to_metaculus(
                 metaculus_client=self.metaculus_client
             )
@@ -919,9 +987,16 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # 2026-12-24: pin the same free model + no_research as the local
+    # runner. Framework defaults picked openai/gpt-4o-search-preview as
+    # researcher, which OpenRouter discontinued (404, Actions run #49,
+    # question 47250). Defaults are also paid models; never use them.
+    free_llm = GeneralLlm(
+        model="openrouter/nvidia/nemotron-3.5-lightning:free",
+        temperature=0.3,
+        timeout=120,
+        allowed_tries=2,
+    )
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
         predictions_per_research_report=3,  # 2026-12-14: 5->3, free quota (see fork commit bd418616)
@@ -930,17 +1005,12 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms={
+            "default": free_llm,
+            "summarizer": free_llm,
+            "researcher": "no_research",
+            "parser": free_llm,
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
