@@ -59,45 +59,206 @@ _OPENING_BLOCK_RE = re.compile(
     r"(?:\*\*)?Reversal condition:(?:\*\*)?[ \t]*(?P<reversal>[^\n]+)",
     re.DOTALL,
 )
-_OPENING_HEADING = "# Opening"
+_OPENING_HEADING = "**Opening**"  # not a markdown heading: a new "#" section shifts framework section indexes (summary must stay index 0) and crashed log_report_summary after publish on 2026-12-25 (Actions run 51632119346)
 
 
-def prepend_opening_block(explanation: str) -> str:
+def _fmt_num(value: float) -> str:
+    """Round to ~4 significant figures; no spurious precision."""
+    return f"{value:.4g}"
+
+
+def _interp_percentile(points: list, target: float):
+    """Linear interpolation of value at target percentile (0-1)."""
+    pts = sorted(points)
+    if not pts:
+        return None
+    if target <= pts[0][0]:
+        return pts[0][1]
+    if target >= pts[-1][0]:
+        return pts[-1][1]
+    for (p0, v0), (p1, v1) in zip(pts, pts[1:]):
+        if p0 <= target <= p1:
+            if p1 == p0:
+                return v0
+            return v0 + (v1 - v0) * (target - p0) / (p1 - p0)
+    return pts[-1][1]
+
+
+def format_final_value(report) -> str | None:
+    """Aggregated final value as a short label, or None if unknown.
+
+    2026-12-25 blind rescore v5 item 1 was 0/3 because the opening
+    Conclusion carried the first forecaster's individual value, not
+    the aggregated final. This reads report.prediction (already
+    aggregated) and formats it mechanically; the prediction itself
+    is never changed.
+    """
+    pred = getattr(report, "prediction", None)
+    if isinstance(pred, bool):
+        return None
+    if isinstance(pred, (int, float)):
+        return f"{pred:.1%} Yes (aggregated final)"
+    options = getattr(pred, "predicted_options", None)
+    if options:
+        try:
+            best = max(options, key=lambda o: o.probability)
+            return (
+                f"{best.option_name} {best.probability:.1%} "
+                "(aggregated final, most likely)"
+            )
+        except Exception:
+            return None
+    declared = getattr(pred, "declared_percentiles", None)
+    if declared:
+        try:
+            points = [(float(d.percentile), float(d.value)) for d in declared]
+            median = _interp_percentile(points, 0.5)
+            q1 = _interp_percentile(points, 0.25)
+            q3 = _interp_percentile(points, 0.75)
+            if median is None:
+                return None
+            return (
+                f"median ~{_fmt_num(median)} "
+                f"(IQR {_fmt_num(q1)}-{_fmt_num(q3)}, aggregated final)"
+            )
+        except Exception:
+            return None
+    return None
+
+
+# 2026-12-25 blind rescore v5 item 4 was 0/3 even at 15,259 chars:
+# per-forecaster sections are ~91% of a 24,612-char comment and
+# repeat the same structure 3x, including prompt-compliance echo
+# paragraphs (items 9-12) that also caused item-24 contradictions.
+# Mechanical compression, identical for every question: drop the
+# compliance-echo paragraphs, cap kept paragraphs, keep mandatory
+# labelled paragraphs (base rate / falsifier / synthesis / etc.)
+# and the final percentile lines. Section order (SUMMARY index 0)
+# is untouched; idempotent via the truncation note.
+_FORECASTER_SPLIT_RE = re.compile(
+    r"(?m)(?=^## R\d+: Forecaster \d+ Reasoning)"
+)
+_META_ECHO_RE = re.compile(
+    r"^\s*(?:\(?\d+\)?\.?\s*)?(No extreme conditionals|"
+    r"No invented arithmetic|Date and fact discipline|"
+    r"No invented resolution rules)\b"
+)
+_KEEP_PARA_RE = re.compile(
+    r"^\s*(?:\(?\d+\)?\.?\s*)?(Opening block|Base rate|"
+    r"Why this case|Falsifier|The single largest|Largest unresolved|"
+    r"Synthesis|Resolution check|Uncertainty type)\b"
+    r"|Conclusion:|Percentile \d+:|Final probability"
+)
+_TRUNC_NOTE = "[truncated for readability; aggregated conclusion at top]"
+
+
+def _truncate_para(para: str, limit: int) -> str:
+    if len(para) <= limit or para.rstrip().endswith("[…]"):
+        return para
+    cut = para.rfind(". ", 0, limit)
+    return para[: cut + 1 if cut > limit * 0.4 else limit].rstrip() + " […]"
+
+
+def _compress_forecaster_section(
+    section: str, cap: int, para_cap: int = 700
+) -> str:
+    if len(section) <= cap or _TRUNC_NOTE in section:
+        return section
+    paras = section.split("\n\n")
+    kept = []
+    total = 0
+    changed = False
+    for i, para in enumerate(paras):
+        if not para.strip():
+            continue
+        if i > 0 and _META_ECHO_RE.match(para):
+            changed = True
+            continue
+        keep = i == 0 or bool(_KEEP_PARA_RE.search(para[:200]))
+        if not keep and total >= cap * 0.75:
+            changed = True
+            continue
+        limit = max(900, para_cap * 2) if i == 0 else para_cap
+        truncated = _truncate_para(para, limit)
+        if truncated != para:
+            changed = True
+            para = truncated
+        kept.append(para)
+        total += len(para) + 2
+    if not changed:
+        return section
+    return "\n\n".join(kept).rstrip() + f"\n\n{_TRUNC_NOTE}\n"
+
+
+# v5: item 4 failed even at 15,259 chars, so the cap is 14,000.
+def compress_explanation(text: str, total_cap: int = 14000) -> str:
+    if not text or len(text) <= total_cap:
+        # Short comments are left exactly as generated.
+        return text
+    out = text
+    for cap, para_cap in ((3400, 700), (2800, 550), (2400, 420), (2000, 320)):
+        parts = _FORECASTER_SPLIT_RE.split(text)
+        out = "".join(
+            _compress_forecaster_section(part, cap, para_cap)
+            if part.startswith("## R")
+            else part
+            for part in parts
+        )
+        if len(out) <= total_cap:
+            return out
+    return out
+
+
+def prepend_opening_block(explanation: str, final_value: str | None = None) -> str:
     """Copy the first opening 3-line block to the comment top.
 
     Returns the explanation unchanged when it is empty, when the
     block is already at the top (before any SUMMARY), or when no
-    complete block can be extracted.
+    complete block can be extracted. When final_value is given, the
+    opening Conclusion line carries that aggregated value instead of
+    the first forecaster's individual conclusion (v5 item 1).
+    The result is passed through compress_explanation (v5 item 4).
     """
     text = explanation or ""
     if not text.strip():
         return text
     head = text[:800]
+    if _OPENING_HEADING in head:
+        return compress_explanation(text)  # already applied (idempotent)
     labels = ("Conclusion:", "Decisive factor:", "Reversal condition:")
     positions = [head.find(label) for label in labels]
     summary_at = head.upper().find("SUMMARY")
     if all(pos >= 0 for pos in positions) and (
         summary_at < 0 or max(positions) < summary_at
     ):
-        return text
+        return compress_explanation(text)
     match = _OPENING_BLOCK_RE.search(text)
     if match is None:
-        return text
+        return compress_explanation(text)
     parts = []
     for name in ("conclusion", "decisive", "reversal"):
         part = " ".join(match.group(name).split()).strip(" *")
         if not part or len(part) > 600 or "#" in part:
-            return text
+            return compress_explanation(text)
         parts.append(part)
     if "\n\n" in match.group("conclusion") + match.group("decisive"):
-        return text
+        return compress_explanation(text)
+    conclusion = final_value if final_value else parts[0]
     opening = (
         f"{_OPENING_HEADING}\n"
-        f"Conclusion: {parts[0]}\n"
+        f"Conclusion: {conclusion}\n"
         f"Decisive factor: {parts[1]}\n"
         f"Reversal condition: {parts[2]}\n\n"
     )
-    return opening + text.lstrip()
+    stripped = text.lstrip()
+    first_line, sep, rest = stripped.partition("\n")
+    if first_line.lstrip().startswith("#"):
+        # Keep the SUMMARY heading as section index 0 (framework
+        # requirement); the opening block goes right under it.
+        return compress_explanation(
+            first_line + sep + opening + rest.lstrip("\n")
+        )
+    return compress_explanation(opening + stripped)
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -339,7 +500,9 @@ class FallTemplateBot2026(ForecastBot):
                 continue
             # 2026-12-24 blind rescore v4 item 1: fixed formatting
             # step, same for every question (see prepend_opening_block).
-            report.explanation = prepend_opening_block(explanation)
+            report.explanation = prepend_opening_block(
+                explanation, final_value=format_final_value(report)
+            )
             await report.publish_report_to_metaculus(
                 metaculus_client=self.metaculus_client
             )
@@ -1060,7 +1223,10 @@ if __name__ == "__main__":
             )
         )
 
-    template_bot.log_report_summary(forecast_reports)
+    try:
+        template_bot.log_report_summary(forecast_reports)
+    except Exception as e:  # logging must never fail a run after publish
+        logger.warning(f"log_report_summary failed (non-fatal): {e}")
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
