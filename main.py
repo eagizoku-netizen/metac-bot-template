@@ -175,7 +175,7 @@ def _compress_forecaster_section(
             changed = True
             continue
         keep = i == 0 or bool(_KEEP_PARA_RE.search(para[:200]))
-        if not keep and total >= cap * 0.75:
+        if not keep:
             changed = True
             continue
         limit = max(900, para_cap * 2) if i == 0 else para_cap
@@ -190,13 +190,14 @@ def _compress_forecaster_section(
     return "\n\n".join(kept).rstrip() + f"\n\n{_TRUNC_NOTE}\n"
 
 
-# v5: item 4 failed even at 15,259 chars, so the cap is 14,000.
-def compress_explanation(text: str, total_cap: int = 14000) -> str:
+# v5/v6: item 4 still 0/3 at ~13k chars (2026-12-26), cap 9,000
+# and non-labelled paragraphs are dropped outright.
+def compress_explanation(text: str, total_cap: int = 9000) -> str:
     if not text or len(text) <= total_cap:
         # Short comments are left exactly as generated.
         return text
     out = text
-    for cap, para_cap in ((3400, 700), (2800, 550), (2400, 420), (2000, 320)):
+    for cap, para_cap in ((2600, 600), (2000, 450), (1500, 350)):
         parts = _FORECASTER_SPLIT_RE.split(text)
         out = "".join(
             _compress_forecaster_section(part, cap, para_cap)
@@ -378,7 +379,7 @@ class FallTemplateBot2026(ForecastBot):
         "leaving both versions in. "
         "Do not use precise-looking numbers (e.g. 34.7%) without "
         "showing where they came from. Keep the rationale under "
-        "800 words. "
+        "550 words. "
         # 2026-12-23 v2 blind rescore (avg 0.652, 0 disqualifying;
         # items 1,2,12,19 at 0/3 and 16,17,23,24 at 1/3, revision
         # trigger met): require the missing pieces explicitly.
